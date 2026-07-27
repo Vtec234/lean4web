@@ -113,6 +113,82 @@ test('sends file progress and infoview RPC responses on hi', async () => {
   writer.dispose()
 })
 
+test('sends diagnostics, urgent notifications, and server requests on hi', async () => {
+  const hi = new FakeSocket()
+  const lo = new FakeSocket()
+  const { reader, writer } = createLspWebSocketTransports({ hi, lo })
+  reader.listen(() => {})
+
+  await writer.write({
+    jsonrpc: '2.0',
+    method: 'textDocument/publishDiagnostics',
+    params: { uri: 'file:///file.lean', diagnostics: [] },
+  })
+  await writer.write({ jsonrpc: '2.0', method: '$/progress', params: {} })
+  await writer.write({
+    jsonrpc: '2.0',
+    method: 'window/showMessage',
+    params: { type: 1, message: 'crashed' },
+  })
+  await writer.write({
+    jsonrpc: '2.0',
+    id: 'server-request',
+    method: 'window/workDoneProgress/create',
+    params: { token: 'token' },
+  })
+  await writer.write({
+    jsonrpc: '2.0',
+    method: 'window/logMessage',
+    params: { type: 4, message: 'log' },
+  })
+
+  assert.deepEqual(
+    hi.sent.map((message) => JSON.parse(message).method),
+    [
+      'textDocument/publishDiagnostics',
+      '$/progress',
+      'window/showMessage',
+      'window/workDoneProgress/create',
+    ],
+  )
+  assert.deepEqual(
+    lo.sent.map((message) => JSON.parse(message).method),
+    ['window/logMessage'],
+  )
+  reader.dispose()
+  writer.dispose()
+})
+
+test('sends RPC connect responses on hi', async () => {
+  const hi = new FakeSocket()
+  const lo = new FakeSocket()
+  const { reader, writer } = createLspWebSocketTransports({ hi, lo })
+  reader.listen(() => {})
+
+  lo.emit(
+    'message',
+    JSON.stringify({
+      jsonrpc: '2.0',
+      id: 'connect',
+      method: '$/lean/rpc/connect',
+      params: { uri: 'file:///file.lean' },
+    }),
+  )
+
+  await writer.write({
+    jsonrpc: '2.0',
+    id: 'connect',
+    result: { sessionId: '1' },
+  })
+  assert.deepEqual(
+    hi.sent.map((message) => JSON.parse(message).id),
+    ['connect'],
+  )
+  assert.equal(lo.sent.length, 0)
+  reader.dispose()
+  writer.dispose()
+})
+
 test('client can disable server message prioritization', async () => {
   const hi = new FakeSocket()
   const lo = new FakeSocket()

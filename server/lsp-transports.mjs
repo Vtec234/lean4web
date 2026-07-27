@@ -1,9 +1,18 @@
 import * as rpc from 'vscode-ws-jsonrpc'
 
-const FILE_PROGRESS_METHOD = '$/lean/fileProgress'
 const RPC_CALL_METHOD = '$/lean/rpc/call'
+const RPC_CONNECT_METHOD = '$/lean/rpc/connect'
 const SET_SERVER_MESSAGE_PRIORITIZATION_METHOD =
   '$/lean4web/setServerMessagePrioritization'
+/** Small, latency-sensitive notifications that must not queue behind bulk
+ * responses (e.g. multi-megabyte completion lists) on the `lo` channel. */
+const HIGH_PRIORITY_NOTIFICATION_METHODS = new Set([
+  '$/lean/fileProgress',
+  'textDocument/publishDiagnostics',
+  '$/progress',
+  'window/showMessage',
+  '$/cancelRequest',
+])
 const HIGH_PRIORITY_RPC_METHODS = new Set([
   'Lean.Widget.getInteractiveGoals',
   'Lean.Widget.getInteractiveTermGoal',
@@ -58,7 +67,12 @@ function createFilteredMessageReader(reader, filterMessage) {
 
 /** Selects a channel for server-originated messages without request context. */
 export function selectServerChannel(message) {
-  if (message?.method === FILE_PROGRESS_METHOD) return 'hi'
+  if (!hasOwn(message, 'method')) return 'lo'
+  if (HIGH_PRIORITY_NOTIFICATION_METHODS.has(message.method)) return 'hi'
+  // Server-initiated requests (`window/workDoneProgress/create`,
+  // `client/registerCapability`, ...) are small control-plane messages, and
+  // `window/workDoneProgress/create` must not lag behind `$/progress`.
+  if (hasOwn(message, 'id')) return 'hi'
   return 'lo'
 }
 
@@ -77,10 +91,13 @@ export function createServerChannelRouter() {
         return false
       }
 
+      const wantsHighPriorityResponse =
+        message?.method === RPC_CONNECT_METHOD ||
+        (message?.method === RPC_CALL_METHOD &&
+          HIGH_PRIORITY_RPC_METHODS.has(message.params?.method))
       if (
         prioritizationEnabled &&
-        message?.method === RPC_CALL_METHOD &&
-        HIGH_PRIORITY_RPC_METHODS.has(message.params?.method) &&
+        wantsHighPriorityResponse &&
         hasOwn(message, 'id')
       ) {
         highPriorityResponseIds.add(message.id)
